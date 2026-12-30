@@ -11,20 +11,16 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -44,24 +40,48 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -71,7 +91,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
@@ -81,22 +100,16 @@ import com.google.mlkit.vision.objects.ObjectDetection
 import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 import com.google.mlkit.vision.segmentation.Segmentation
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
-import kotlin.math.roundToInt
 
-data class CapturedPhoto(
+data class CapturedShot(
     val id: Long,
     val rawBitmap: Bitmap,
-    var editedBitmap: Bitmap,
-    var filterName: String,
-    var bokehEnabled: Boolean,
-    var galleryUri: Uri?
+    val appliedFilter: String,
+    val bokehApplied: Boolean
 )
 
 class MainActivity : ComponentActivity() {
@@ -113,7 +126,12 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AICameraApp() {
     val context = LocalContext.current
-    var hasPermissions by remember {
+    val permissions = arrayOf(
+        Manifest.permission.CAMERA,
+        Manifest.permission.RECORD_AUDIO
+    )
+
+    var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED
@@ -121,23 +139,30 @@ fun AICameraApp() {
     }
 
     val launcher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-        onResult = { perms ->
-            hasPermissions = perms[Manifest.permission.CAMERA] == true
-        }
-    )
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        hasCameraPermission = result[Manifest.permission.CAMERA] == true
+    }
 
     LaunchedEffect(Unit) {
-        if (!hasPermissions) {
-            launcher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+        if (!hasCameraPermission) {
+            launcher.launch(permissions)
         }
     }
 
-    if (hasPermissions) {
+    if (hasCameraPermission) {
         CameraScreen()
     } else {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            Text("Camera permission is required to run AI Camera.", color = Color.White)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Camera permission is required to run AI Camera.",
+                color = Color.White
+            )
         }
     }
 }
@@ -146,49 +171,46 @@ fun AICameraApp() {
 fun CameraScreen() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
 
-    // Framing & AI Guidance States
+    // Core Camera & AI States
     var guidanceText by remember { mutableStateOf("Point camera at your subject") }
     var isAligned by remember { mutableStateOf(false) }
-    var framingMode by remember { mutableStateOf("RIGHT 1/3") } // CENTER, LEFT 1/3, RIGHT 1/3
-    var smileTriggerEnabled by remember { mutableStateOf(true) }
-    var smileStatusText by remember { mutableStateOf("") }
+    var aiSuggestedFilter by remember { mutableStateOf("NATURAL") }
+    var selectedEffectMode by remember { mutableStateOf("AUTO") }
     var subjectBox by remember { mutableStateOf<RectF?>(null) }
 
-    // Effect & Bokeh States
-    var aiSuggestedFilter by remember { mutableStateOf("NATURAL") }
-    var selectedFilterMode by remember { mutableStateOf("AUTO") }
-    var portraitBokehEnabled by remember { mutableStateOf(false) }
-
-    // Camera Controls: Auto-Shutter, Voice Shutter, Zoom, Exposure, Focus, Level
-    var autoShutterEnabled by remember { mutableStateOf(true) }
+    // Pro Feature States
+    var framingMode by remember { mutableStateOf("RIGHT 1/3") }
+    var smileTriggerEnabled by remember { mutableStateOf(false) }
+    var bokehEnabled by remember { mutableStateOf(false) }
     var voiceShutterEnabled by remember { mutableStateOf(false) }
+    var autoShutterEnabled by remember { mutableStateOf(true) }
+    var isFrontCamera by remember { mutableStateOf(false) }
+
+    // Timers, Zoom, Exposure, Focus, Horizon
     var countdown by remember { mutableIntStateOf(0) }
     var flashEffect by remember { mutableStateOf(false) }
-    var isFrontCamera by remember { mutableStateOf(false) }
     var zoomRatio by remember { mutableFloatStateOf(1f) }
     var exposureIndex by remember { mutableIntStateOf(0) }
-    var focusRingOffset by remember { mutableStateOf<Offset?>(null) }
-    var tiltAngleDegrees by remember { mutableFloatStateOf(0f) }
+    var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var rollDegrees by remember { mutableFloatStateOf(0f) }
 
-    // Multi-Photo In-App Reel States
-    val sessionPhotos = remember { mutableStateListOf<CapturedPhoto>() }
-    var activePhotoIndex by remember { mutableIntStateOf(0) }
-    var showGalleryViewer by remember { mutableStateOf(false) }
-    var isProcessingPhoto by remember { mutableStateOf(false) }
+    // In-App Multi-Photo Reel States
+    val sessionShots = remember { mutableStateListOf<CapturedShot>() }
+    var showReelViewer by remember { mutableStateOf(false) }
+    var activeReelIndex by remember { mutableIntStateOf(0) }
 
-    val effectiveFilter = if (selectedFilterMode == "AUTO") aiSuggestedFilter else selectedFilterMode
+    val effectiveFilter = if (selectedEffectMode == "AUTO") aiSuggestedFilter else selectedEffectMode
 
     val cameraController = remember {
         LifecycleCameraController(context).apply {
-            isPinchToZoomEnabled = true
-            isTapToFocusEnabled = true
             bindToLifecycle(lifecycleOwner)
         }
     }
 
-    // Horizon Level Sensor (Accelerometer)
+    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+
+    // Horizon Level Sensor
     DisposableEffect(Unit) {
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
@@ -197,193 +219,193 @@ fun CameraScreen() {
                 val x = event.values[0]
                 val y = event.values[1]
                 val angle = Math.toDegrees(atan2(x.toDouble(), y.toDouble())).toFloat()
-                tiltAngleDegrees = angle
+                rollDegrees = angle
             }
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
         }
-        accel?.let { sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI) }
-        onDispose { sensorManager.unregisterListener(listener) }
-    }
-
-    // Apply Exposure Compensation whenever slider changes
-    LaunchedEffect(exposureIndex) {
-        cameraController.cameraControl?.setExposureCompensationIndex(exposureIndex)
-    }
-
-    // Clear tap-to-focus ring after 1.5s
-    LaunchedEffect(focusRingOffset) {
-        if (focusRingOffset != null) {
-            delay(1500L)
-            focusRingOffset = null
+        accel?.let {
+            sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI)
+        }
+        onDispose {
+            sensorManager.unregisterListener(listener)
         }
     }
 
-    fun triggerCapture() {
-        if (isProcessingPhoto) return
-        isProcessingPhoto = true
-        flashEffect = true
-        scope.launch {
-            delay(120L)
-            flashEffect = false
-        }
-        captureAndProcessPhoto(
-            context = context,
-            controller = cameraController,
-            filterType = effectiveFilter,
-            applyBokeh = portraitBokehEnabled,
-            mirrorHorizontal = isFrontCamera
-        ) { photo ->
-            if (photo != null) {
-                sessionPhotos.add(0, photo)
-                activePhotoIndex = 0
-            }
-            isProcessingPhoto = false
-        }
-    }
-
-    // Voice Shutter ("Cheese" / "Snap" / "Capture")
-    DisposableEffect(voiceShutterEnabled, showGalleryViewer) {
-        var recognizer: SpeechRecognizer? = null
-        if (voiceShutterEnabled && !showGalleryViewer &&
+    // Voice Shutter Listener ("cheese" or "snap")
+    DisposableEffect(voiceShutterEnabled) {
+        var speechRecognizer: SpeechRecognizer? = null
+        if (voiceShutterEnabled &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
+            PackageManager.PERMISSION_GRANTED &&
+            SpeechRecognizer.isRecognitionAvailable(context)
         ) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context)
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             }
-            fun startListening() {
-                try { recognizer?.startListening(intent) } catch (_: Exception) {}
-            }
-            recognizer.setRecognitionListener(object : RecognitionListener {
+            val listener = object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
-                override fun onError(error: Int) { startListening() }
-                override fun onEvent(eventType: Int, params: Bundle?) {}
+                override fun onError(error: Int) {
+                    if (voiceShutterEnabled) {
+                        try { speechRecognizer?.startListening(intent) } catch (_: Exception) {}
+                    }
+                }
                 override fun onResults(results: Bundle?) {
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                    if (matches.any { it.contains("cheese", true) || it.contains("snap", true) || it.contains("photo", true) }) {
-                        triggerCapture()
+                    if (matches.any { it.contains("cheese", true) || it.contains("snap", true) }) {
+                        flashEffect = true
+                        captureShot(context, cameraController, effectiveFilter, bokehEnabled) { shot ->
+                            sessionShots.add(0, shot)
+                            activeReelIndex = 0
+                        }
                     }
-                    startListening()
+                    if (voiceShutterEnabled) {
+                        try { speechRecognizer?.startListening(intent) } catch (_: Exception) {}
+                    }
                 }
                 override fun onPartialResults(partialResults: Bundle?) {
                     val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                     if (matches.any { it.contains("cheese", true) || it.contains("snap", true) }) {
-                        triggerCapture()
+                        flashEffect = true
+                        captureShot(context, cameraController, effectiveFilter, bokehEnabled) { shot ->
+                            sessionShots.add(0, shot)
+                            activeReelIndex = 0
+                        }
                     }
                 }
-            })
-            startListening()
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            }
+            speechRecognizer.setRecognitionListener(listener)
+            try { speechRecognizer.startListening(intent) } catch (_: Exception) {}
         }
         onDispose {
-            recognizer?.destroy()
+            try {
+                speechRecognizer?.stopListening()
+                speechRecognizer?.destroy()
+            } catch (_: Exception) {}
         }
     }
 
-    // Auto-Shutter Timer (Waits for alignment + smile/eyes-open if enabled)
-    LaunchedEffect(isAligned, autoShutterEnabled, showGalleryViewer) {
-        if (isAligned && autoShutterEnabled && !showGalleryViewer) {
+    // Clear focus ring after 1.5s
+    LaunchedEffect(focusPoint) {
+        if (focusPoint != null) {
+            delay(1500L)
+            focusPoint = null
+        }
+    }
+
+    // Clear flash overlay
+    LaunchedEffect(flashEffect) {
+        if (flashEffect) {
+            delay(150L)
+            flashEffect = false
+        }
+    }
+
+    // Auto-Shutter Countdown
+    LaunchedEffect(isAligned, autoShutterEnabled, showReelViewer) {
+        if (isAligned && autoShutterEnabled && !showReelViewer) {
             for (i in 3 downTo 1) {
                 countdown = i
-                delay(450L)
+                delay(500L)
             }
             countdown = 0
-            triggerCapture()
+            flashEffect = true
+            captureShot(context, cameraController, effectiveFilter, bokehEnabled) { shot ->
+                sessionShots.add(0, shot)
+                activeReelIndex = 0
+            }
             delay(2200L)
         } else {
             countdown = 0
         }
     }
 
+    val effectList = listOf(
+        "AUTO", "NATURAL", "WARM FOOD", "SOFT PORTRAIT",
+        "VIVID LANDSCAPE", "B&W NOIR", "VINTAGE FILM", "COOL CYBER"
+    )
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         val screenWidth = constraints.maxWidth.toFloat()
         val screenHeight = constraints.maxHeight.toFloat()
 
+        // Re-bind AI analyzer whenever screen dimensions, framing mode, or smile trigger changes
         LaunchedEffect(screenWidth, screenHeight, framingMode, smileTriggerEnabled) {
-            setupSmartAIAnalyzer(
+            setupAIAnalyzer(
                 context = context,
                 controller = cameraController,
                 screenWidth = screenWidth,
                 screenHeight = screenHeight,
                 framingMode = framingMode,
-                requireSmileAndEyes = smileTriggerEnabled,
-                onUpdate = { text, aligned, box, filter, smileInfo ->
+                requireSmile = smileTriggerEnabled,
+                onUpdate = { text, aligned, box, suggestedFilter ->
                     guidanceText = text
                     isAligned = aligned
                     subjectBox = box
-                    aiSuggestedFilter = filter
-                    smileStatusText = smileInfo
+                    aiSuggestedFilter = suggestedFilter
                 }
             )
         }
 
-        // 1. Live Camera Feed + Tap-to-Focus
+        // 1. Live Camera Feed + Tap to Focus
         AndroidView(
             factory = { ctx ->
                 PreviewView(ctx).apply {
                     controller = cameraController
-                    setOnTouchListener { _, event ->
-                        if (event.action == MotionEvent.ACTION_UP) {
-                            focusRingOffset = Offset(event.x, event.y)
-                            val factory = meteringPointFactory
-                            val point = factory.createPoint(event.x, event.y)
+                    previewViewRef = this
+                }
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        focusPoint = offset
+                        previewViewRef?.let { pv ->
+                            val factory = pv.meteringPointFactory
+                            val point = factory.createPoint(offset.x, offset.y)
                             val action = FocusMeteringAction.Builder(point).build()
                             cameraController.cameraControl?.startFocusAndMetering(action)
                         }
-                        false
                     }
                 }
-            },
-            modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Live Color Filter Tint Overlay (Real-time visual preview on viewfinder)
-        val liveTintColor = when (effectiveFilter) {
-            "WARM FOOD" -> Color(0x28FF8C00)
-            "VIVID LANDSCAPE" -> Color(0x1E00C853)
-            "SOFT PORTRAIT" -> Color(0x20FFB6C1)
-            "B&W NOIR" -> Color(0x55222222)
-            "VINTAGE FILM" -> Color(0x30C89646)
-            "COOL CYBER" -> Color(0x2800B0FF)
+        // 2. Live Preview Color Grade Tint Overlay
+        val liveTint = when (effectiveFilter) {
+            "WARM FOOD" -> Color(0x26FF9800)
+            "SOFT PORTRAIT" -> Color(0x1FF8BBD0)
+            "VIVID LANDSCAPE" -> Color(0x1F00E5FF)
+            "B&W NOIR" -> Color(0x55121212)
+            "VINTAGE FILM" -> Color(0x2E795548)
+            "COOL CYBER" -> Color(0x293D5AFE)
             else -> Color.Transparent
         }
-        if (liveTintColor != Color.Transparent) {
+        if (liveTint != Color.Transparent) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(liveTintColor)
+                    .background(liveTint)
             )
         }
 
-        // 3. Aiming Target + Subject Box + Level Horizon Line + Focus Ring
+        // 3. Visual Aiming Overlay + Horizon Level + Focus Box
         Canvas(modifier = Modifier.fillMaxSize()) {
             val targetX = when (framingMode) {
                 "LEFT 1/3" -> size.width * 0.34f
                 "CENTER" -> size.width * 0.50f
                 else -> size.width * 0.66f
             }
-            val targetY = size.height * 0.46f
+            val targetY = size.height * 0.50f
             val ringColor = if (isAligned) Color(0xFF4CAF50) else Color.White
 
-            // Horizon Level Line in center of screen
-            val isLevel = abs(tiltAngleDegrees) < 2.2f
-            val levelColor = if (isLevel) Color(0xFF4CAF50) else Color.White.copy(alpha = 0.45f)
-            rotate(degrees = -tiltAngleDegrees, pivot = Offset(size.width / 2f, size.height / 2f)) {
-                drawLine(
-                    color = levelColor,
-                    start = Offset(size.width * 0.35f, size.height / 2f),
-                    end = Offset(size.width * 0.65f, size.height / 2f),
-                    strokeWidth = if (isLevel) 5f else 3f
-                )
-            }
-
-            // Ideal Framing Target Circle
+            // Target Ring
             drawCircle(
                 color = ringColor,
                 radius = 44f,
@@ -391,10 +413,10 @@ fun CameraScreen() {
                 style = Stroke(width = 6f)
             )
 
-            // Detected Subject Box & Guide Line
+            // Subject Box & Guide Line
             subjectBox?.let { box ->
                 drawRect(
-                    color = ringColor.copy(alpha = 0.7f),
+                    color = ringColor.copy(alpha = 0.75f),
                     topLeft = Offset(box.left, box.top),
                     size = Size(box.width(), box.height()),
                     style = Stroke(width = 4f)
@@ -407,10 +429,22 @@ fun CameraScreen() {
                 )
             }
 
-            // Tap-to-Focus Yellow Square
-            focusRingOffset?.let { pt ->
+            // Horizon Level Line in Center
+            val isLevel = abs(rollDegrees) < 2.5f
+            val levelColor = if (isLevel) Color(0xFF4CAF50) else Color.White.copy(alpha = 0.5f)
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            drawLine(
+                color = levelColor,
+                start = Offset(cx - 70f, cy),
+                end = Offset(cx + 70f, cy),
+                strokeWidth = 3f
+            )
+
+            // Tap-to-Focus Ring
+            focusPoint?.let { pt ->
                 drawRect(
-                    color = Color(0xFFFFD60A),
+                    color = Color.Yellow,
                     topLeft = Offset(pt.x - 55f, pt.y - 55f),
                     size = Size(110f, 110f),
                     style = Stroke(width = 4f)
@@ -423,10 +457,9 @@ fun CameraScreen() {
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .padding(top = 38.dp, horizontal = 12.dp),
+                .padding(top = 38.dp, start = 12.dp, end = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Quick Feature Toggles Row: Framing Spot | Smile Trigger | Bokeh | Voice
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -443,39 +476,18 @@ fun CameraScreen() {
                 SmallTogglePill(if (smileTriggerEnabled) "Smile: ON" else "Smile: OFF", smileTriggerEnabled) {
                     smileTriggerEnabled = !smileTriggerEnabled
                 }
-                SmallTogglePill(if (portraitBokehEnabled) "Bokeh: ON" else "Bokeh: OFF", portraitBokehEnabled) {
-                    portraitBokehEnabled = !portraitBokehEnabled
+                SmallTogglePill(if (bokehEnabled) "Bokeh: ON" else "Bokeh: OFF", bokehEnabled) {
+                    bokehEnabled = !bokehEnabled
                 }
                 SmallTogglePill(if (voiceShutterEnabled) "Voice: ON" else "Voice: OFF", voiceShutterEnabled) {
                     voiceShutterEnabled = !voiceShutterEnabled
-                    if (voiceShutterEnabled) {
-                        Toast.makeText(context, "Say 'Cheese' or 'Snap' to take a photo!", Toast.LENGTH_SHORT).show()
-                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Active Effect Badge
             Surface(
-                color = Color.Black.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(20.dp)
-            ) {
-                val badge = if (selectedFilterMode == "AUTO") "AI Effect: $aiSuggestedFilter" else "Effect: $selectedFilterMode"
-                Text(
-                    text = if (smileStatusText.isNotEmpty()) "$badge • $smileStatusText" else badge,
-                    color = Color(0xFFFFD60A),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Main Guidance Pill
-            Surface(
-                color = if (isAligned) Color(0xFF1B5E20) else Color.Black.copy(alpha = 0.78f),
+                color = if (isAligned) Color(0xFF1B5E20) else Color.Black.copy(alpha = 0.72f),
                 shape = RoundedCornerShape(24.dp)
             ) {
                 Text(
@@ -488,78 +500,47 @@ fun CameraScreen() {
             }
         }
 
-        // 5. Right-Side Vertical Brightness (Exposure) Slider
+        // 5. Right-Side Brightness (+ / -) & Zoom (1x / 2x / 4x) Controls
         Column(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .padding(end = 8.dp)
-                .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
-                .padding(vertical = 8.dp, horizontal = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(end = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("☀️", fontSize = 14.sp)
-            IconButton(
-                onClick = { exposureIndex = (exposureIndex + 2).coerceAtMost(8) },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Text("+", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            SmallTogglePill("☀+", false) {
+                val range = cameraController.cameraInfo?.exposureState?.exposureCompensationRange
+                if (range != null && exposureIndex < range.upper) {
+                    exposureIndex += 1
+                    cameraController.cameraControl?.setExposureCompensationIndex(exposureIndex)
+                }
             }
-            Text(
-                text = if (exposureIndex > 0) "+$exposureIndex" else "$exposureIndex",
-                color = Color(0xFFFFD60A),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-            )
-            IconButton(
-                onClick = { exposureIndex = (exposureIndex - 2).coerceAtLeast(-8) },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Text("−", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            SmallTogglePill("☀−", false) {
+                val range = cameraController.cameraInfo?.exposureState?.exposureCompensationRange
+                if (range != null && exposureIndex > range.lower) {
+                    exposureIndex -= 1
+                    cameraController.cameraControl?.setExposureCompensationIndex(exposureIndex)
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            listOf(1f, 2f, 4f).forEach { z ->
+                SmallTogglePill("${z.toInt()}x", zoomRatio == z) {
+                    zoomRatio = z
+                    cameraController.setZoomRatio(z)
+                }
             }
         }
 
-        // 6. Bottom Controls: Zoom Bar + Effect Selector + Reel Thumbnail + Shutter + Flip
+        // 6. Bottom Controls: Effect Selector Strip + Reel Thumbnail + Shutter + Flip
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.6f))
-                .padding(top = 8.dp, bottom = 30.dp),
+                .background(Color.Black.copy(alpha = 0.65f))
+                .padding(top = 10.dp, bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Zoom Quick Pills (1x, 2x, 4x)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                listOf(1f to "1x", 2f to "2x", 4f to "4x").forEach { (z, label) ->
-                    val selected = abs(zoomRatio - z) < 0.2f
-                    Surface(
-                        color = if (selected) Color(0xFFFFD60A) else Color.Black.copy(alpha = 0.6f),
-                        shape = CircleShape,
-                        modifier = Modifier.clickable {
-                            zoomRatio = z
-                            cameraController.cameraControl?.setZoomRatio(z)
-                        }
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (selected) Color.Black else Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Scrollable Effect Selector Bar
-            val filterOptions = listOf(
-                "AUTO", "NATURAL", "WARM FOOD", "SOFT PORTRAIT",
-                "VIVID LANDSCAPE", "B&W NOIR", "VINTAGE FILM", "COOL CYBER"
-            )
+            // Live Effects Strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -567,27 +548,16 @@ fun CameraScreen() {
                     .padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                filterOptions.forEach { mode ->
-                    val isSelected = selectedFilterMode == mode
-                    Surface(
-                        color = if (isSelected) Color(0xFFD96B38) else Color.DarkGray.copy(alpha = 0.8f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.clickable { selectedFilterMode = mode }
-                    ) {
-                        Text(
-                            text = mode,
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
+                effectList.forEach { effect ->
+                    val label = if (effect == "AUTO") "AUTO ($aiSuggestedFilter)" else effect
+                    SmallTogglePill(label, selectedEffectMode == effect) {
+                        selectedEffectMode = effect
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // Bottom Action Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -595,157 +565,142 @@ fun CameraScreen() {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Multi-Photo In-App Reel Thumbnail
+                // In-App Reel Thumbnail
                 Box(
                     modifier = Modifier
                         .size(54.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color.DarkGray)
                         .border(2.dp, Color.White, RoundedCornerShape(12.dp))
-                        .clickable(enabled = sessionPhotos.isNotEmpty()) {
-                            activePhotoIndex = 0
-                            showGalleryViewer = true
+                        .clickable {
+                            if (sessionShots.isNotEmpty()) {
+                                activeReelIndex = 0
+                                showReelViewer = true
+                            } else {
+                                Toast.makeText(context, "No photos taken yet", Toast.LENGTH_SHORT).show()
+                            }
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (sessionPhotos.isNotEmpty()) {
+                    val latest = sessionShots.firstOrNull()
+                    if (latest != null) {
+                        val previewBmp = remember(latest) {
+                            applyColorFilter(latest.rawBitmap, latest.appliedFilter)
+                        }
                         Image(
-                            bitmap = sessionPhotos[0].editedBitmap.asImageBitmap(),
-                            contentDescription = "Session Reel",
+                            bitmap = previewBmp.asImageBitmap(),
+                            contentDescription = "Reel",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
-                        Surface(
-                            color = Color(0xFFD96B38),
-                            shape = CircleShape,
-                            modifier = Modifier.align(Alignment.TopEnd).padding(2.dp)
-                        ) {
-                            Text(
-                                text = "${sessionPhotos.size}",
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 4.dp)
-                            )
-                        }
                     } else {
-                        Text("REEL", color = Color.LightGray, fontSize = 11.sp)
+                        Text("REEL", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
                 // Auto-Snap Toggle
-                FilterChip(
-                    selected = autoShutterEnabled,
-                    onClick = { autoShutterEnabled = !autoShutterEnabled },
-                    label = { Text(if (autoShutterEnabled) "Auto: ON" else "Auto: OFF", fontSize = 12.sp) }
-                )
+                SmallTogglePill(
+                    text = if (autoShutterEnabled) "Auto: ON" else "Auto: OFF",
+                    active = autoShutterEnabled
+                ) {
+                    autoShutterEnabled = !autoShutterEnabled
+                }
 
-                // Manual Shutter Button
+                // Shutter Button
                 Button(
-                    onClick = { triggerCapture() },
+                    onClick = {
+                        flashEffect = true
+                        captureShot(context, cameraController, effectiveFilter, bokehEnabled) { shot ->
+                            sessionShots.add(0, shot)
+                            activeReelIndex = 0
+                        }
+                    },
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = Color.White),
                     modifier = Modifier.size(68.dp)
                 ) {}
 
                 // Flip Front/Back Camera
-                OutlinedButton(
-                    onClick = {
-                        isFrontCamera = !isFrontCamera
-                        cameraController.cameraSelector = if (isFrontCamera) {
-                            CameraSelector.DEFAULT_FRONT_CAMERA
-                        } else {
-                            CameraSelector.DEFAULT_BACK_CAMERA
-                        }
-                    },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Flip", color = Color.White, fontSize = 12.sp)
+                SmallTogglePill("Flip", false) {
+                    isFrontCamera = !isFrontCamera
+                    cameraController.cameraSelector = if (isFrontCamera) {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    }
                 }
             }
         }
 
-        // Shutter Flash
+        // Flash Overlay
         if (flashEffect) {
-            Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.8f)))
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = 0.85f))
+            )
         }
 
-        // 7. IN-APP MULTI-PHOTO REEL VIEWER, EDITOR & DELETE
-        if (showGalleryViewer && sessionPhotos.isNotEmpty()) {
-            val currentPhoto = sessionPhotos[activePhotoIndex.coerceIn(0, sessionPhotos.lastIndex)]
-            var viewerFilter by remember(currentPhoto.id) { mutableStateOf(currentPhoto.filterName) }
-            var viewerBokeh by remember(currentPhoto.id) { mutableStateOf(currentPhoto.bokehEnabled) }
-            var viewerBitmap by remember(currentPhoto.id) { mutableStateOf(currentPhoto.editedBitmap) }
+        // 7. Full-Screen In-App Photo Reel & Post-Capture Editor
+        if (showReelViewer && sessionShots.isNotEmpty()) {
+            val safeIndex = activeReelIndex.coerceIn(0, sessionShots.lastIndex)
+            val currentShot = sessionShots[safeIndex]
+            var editFilter by remember(currentShot.id) { mutableStateOf(currentShot.appliedFilter) }
+            val editedBitmap = remember(currentShot.id, editFilter) {
+                applyColorFilter(currentShot.rawBitmap, editFilter)
+            }
 
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+            ) {
                 Image(
-                    bitmap = viewerBitmap.asImageBitmap(),
-                    contentDescription = "Photo Preview",
+                    bitmap = editedBitmap.asImageBitmap(),
+                    contentDescription = "Captured Photo",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = 86.dp, bottom = 190.dp)
+                        .padding(top = 60.dp, bottom = 190.dp)
                 )
 
-                // Top Bar: Back | Delete | Save Edit
+                // Top Bar: Close + Counter + Delete
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .padding(top = 38.dp, start = 14.dp, end = 14.dp),
+                        .padding(top = 36.dp, start = 16.dp, end = 16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(
-                        onClick = { showGalleryViewer = false },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray)
-                    ) {
-                        Text("← Cam", color = Color.White)
+                    SmallTogglePill("✕ Back", false) {
+                        showReelViewer = false
                     }
-
-                    Button(
-                        onClick = {
-                            currentPhoto.galleryUri?.let { uri ->
-                                try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
-                            }
-                            sessionPhotos.removeAt(activePhotoIndex)
-                            Toast.makeText(context, "Photo deleted", Toast.LENGTH_SHORT).show()
-                            if (sessionPhotos.isEmpty()) {
-                                showGalleryViewer = false
-                            } else {
-                                activePhotoIndex = activePhotoIndex.coerceIn(0, sessionPhotos.lastIndex)
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB71C1C))
-                    ) {
-                        Text("Delete", color = Color.White)
-                    }
-
-                    Button(
-                        onClick = {
-                            val newUri = saveBitmapToGallery(context, viewerBitmap, viewerFilter)
-                            currentPhoto.editedBitmap = viewerBitmap
-                            currentPhoto.filterName = viewerFilter
-                            currentPhoto.bokehEnabled = viewerBokeh
-                            currentPhoto.galleryUri = newUri
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD96B38))
-                    ) {
-                        Text("Save Edit", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "${safeIndex + 1} / ${sessionShots.size}",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                    SmallTogglePill("Delete", false) {
+                        sessionShots.removeAt(safeIndex)
+                        if (sessionShots.isEmpty()) {
+                            showReelViewer = false
+                        } else {
+                            activeReelIndex = safeIndex.coerceAtMost(sessionShots.lastIndex)
+                        }
                     }
                 }
 
-                // Bottom Controls: Session Filmstrip + Bokeh Toggle + Effect Switcher
+                // Bottom Editor Controls: Filmstrip + Effects + Save
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .background(Color(0xFF141414))
-                        .padding(vertical = 12.dp),
+                        .background(Color.Black.copy(alpha = 0.85f))
+                        .padding(top = 10.dp, bottom = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Swipeable / Clickable Session Filmstrip
+                    // Filmstrip Thumbnails
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -753,52 +708,24 @@ fun CameraScreen() {
                             .padding(horizontal = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        sessionPhotos.forEachIndexed { idx, item ->
-                            val isCurrent = idx == activePhotoIndex
+                        sessionShots.forEachIndexed { idx, item ->
+                            val borderCol = if (idx == safeIndex) Color.Yellow else Color.Gray
                             Image(
-                                bitmap = item.editedBitmap.asImageBitmap(),
-                                contentDescription = "Thumb $idx",
+                                bitmap = item.rawBitmap.asImageBitmap(),
+                                contentDescription = "Thumb",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(52.dp)
+                                    .size(48.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .border(
-                                        width = if (isCurrent) 3.dp else 1.dp,
-                                        color = if (isCurrent) Color(0xFFFFD60A) else Color.Gray,
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    .clickable { activePhotoIndex = idx }
+                                    .border(2.dp, borderCol, RoundedCornerShape(8.dp))
+                                    .clickable { activeReelIndex = idx }
                             )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Post-Capture Bokeh Toggle
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        SmallTogglePill(
-                            text = if (viewerBokeh) "Portrait Blur: ON" else "Portrait Blur: OFF",
-                            active = viewerBokeh
-                        ) {
-                            viewerBokeh = !viewerBokeh
-                            scope.launch {
-                                val base = if (viewerBokeh) {
-                                    applyPortraitBokeh(currentPhoto.rawBitmap)
-                                } else {
-                                    currentPhoto.rawBitmap
-                                }
-                                viewerBitmap = applyColorFilter(base, viewerFilter)
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Effect Selector
-                    val editEffects = listOf(
-                        "NATURAL", "WARM FOOD", "SOFT PORTRAIT",
-                        "VIVID LANDSCAPE", "B&W NOIR", "VINTAGE FILM", "COOL CYBER"
-                    )
+                    // Post-Capture Effect Picker
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -806,32 +733,22 @@ fun CameraScreen() {
                             .padding(horizontal = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        editEffects.forEach { fx ->
-                            val active = viewerFilter == fx
-                            Surface(
-                                color = if (active) Color(0xFFD96B38) else Color.DarkGray,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.clickable {
-                                    viewerFilter = fx
-                                    scope.launch {
-                                        val base = if (viewerBokeh) {
-                                            applyPortraitBokeh(currentPhoto.rawBitmap)
-                                        } else {
-                                            currentPhoto.rawBitmap
-                                        }
-                                        viewerBitmap = applyColorFilter(base, fx)
-                                    }
-                                }
-                            ) {
-                                Text(
-                                    text = fx,
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                )
+                        effectList.filter { it != "AUTO" }.forEach { eff ->
+                            SmallTogglePill(eff, editFilter == eff) {
+                                editFilter = eff
                             }
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Button(
+                        onClick = {
+                            saveBitmapToGallery(context, editedBitmap, editFilter)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+                    ) {
+                        Text("Save Copy to Gallery ($editFilter)", color = Color.White)
                     }
                 }
             }
@@ -841,30 +758,27 @@ fun CameraScreen() {
 
 @Composable
 private fun SmallTogglePill(text: String, active: Boolean, onClick: () -> Unit) {
-    Surface(
-        color = if (active) Color(0xFFD96B38) else Color.Black.copy(alpha = 0.65f),
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.clickable { onClick() }
-    ) {
-        Text(
-            text = text,
-            color = Color.White,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+    OutlinedButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (active) Color(0xFF1B5E20) else Color.Black.copy(alpha = 0.65f),
+            contentColor = Color.White
         )
+    ) {
+        Text(text = text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
-// --- AI ANALYZER: SUBJECT TRACKING + SCENE FILTER + SMILE & EYES-OPEN CHECK ---
-private fun setupSmartAIAnalyzer(
+private fun setupAIAnalyzer(
     context: Context,
     controller: LifecycleCameraController,
     screenWidth: Float,
     screenHeight: Float,
     framingMode: String,
-    requireSmileAndEyes: Boolean,
-    onUpdate: (String, Boolean, RectF?, String, String) -> Unit
+    requireSmile: Boolean,
+    onUpdate: (String, Boolean, RectF?, String) -> Unit
 ) {
     val objectDetector = ObjectDetection.getClient(
         ObjectDetectorOptions.Builder()
@@ -895,163 +809,144 @@ private fun setupSmartAIAnalyzer(
         val labels = result.getValue(sceneLabeler)?.map { it.text.lowercase() }.orEmpty()
         val faces = result.getValue(faceDetector).orEmpty()
 
-        val filter = when {
-            faces.isNotEmpty() -> "SOFT PORTRAIT"
+        val suggestedFilter = when {
+            faces.isNotEmpty() || labels.any { it in listOf("person", "smile", "selfie", "face", "portrait") } -> "SOFT PORTRAIT"
             labels.any { it in listOf("food", "dish", "cuisine", "drink", "meal") } -> "WARM FOOD"
             labels.any { it in listOf("sky", "mountain", "nature", "beach", "plant") } -> "VIVID LANDSCAPE"
             else -> "NATURAL"
         }
 
-        // Prioritize detected face box if present, otherwise main object box
         val targetBox: RectF? = when {
             faces.isNotEmpty() -> RectF(faces.first().boundingBox)
             else -> result.getValue(objectDetector)?.firstOrNull()?.let { RectF(it.boundingBox) }
         }
 
         if (targetBox == null) {
-            onUpdate("Point camera at a subject", false, null, filter, "")
-            return@MlKitAnalyzer
-        }
-
-        val idealX = when (framingMode) {
-            "LEFT 1/3" -> screenWidth * 0.34f
-            "CENTER" -> screenWidth * 0.50f
-            else -> screenWidth * 0.66f
-        }
-        val idealY = screenHeight * 0.46f
-        val tolerance = screenWidth * 0.09f
-
-        val diffX = targetBox.centerX() - idealX
-        val diffY = targetBox.centerY() - idealY
-        val positionAligned = abs(diffX) < tolerance && abs(diffY) < tolerance
-
-        // Check smile and open eyes when faces are detected
-        var smileReady = true
-        var smileNote = ""
-        if (faces.isNotEmpty() && requireSmileAndEyes) {
-            val smiling = faces.all { (it.smilingProbability ?: 0f) > 0.55f }
-            val eyesOpen = faces.all {
-                (it.leftEyeOpenProbability ?: 1f) > 0.45f &&
-                    (it.rightEyeOpenProbability ?: 1f) > 0.45f
+            onUpdate("Point camera at a subject", false, null, suggestedFilter)
+        } else {
+            val idealX = when (framingMode) {
+                "LEFT 1/3" -> screenWidth * 0.34f
+                "CENTER" -> screenWidth * 0.50f
+                else -> screenWidth * 0.66f
             }
-            smileReady = smiling && eyesOpen
-            smileNote = when {
-                !eyesOpen -> "Eyes closed"
-                !smiling -> "Waiting for smile 😊"
-                else -> "Great smile! ✨"
+            val idealY = screenHeight * 0.50f
+            val tolerance = screenWidth * 0.09f
+
+            val diffX = targetBox.centerX() - idealX
+            val diffY = targetBox.centerY() - idealY
+            val positionGood = abs(diffX) < tolerance && abs(diffY) < tolerance
+
+            val everyoneSmilingAndOpen = if (requireSmile && faces.isNotEmpty()) {
+                faces.all { face ->
+                    val smile = face.smilingProbability ?: 0f
+                    val leftEye = face.leftEyeOpenProbability ?: 1f
+                    val rightEye = face.rightEyeOpenProbability ?: 1f
+                    smile > 0.65f && leftEye > 0.5f && rightEye > 0.5f
+                }
+            } else {
+                true
             }
-        }
 
-        val (hint, fullyAligned) = when {
-            !positionAligned && diffX > tolerance -> "Move camera right ➔" to false
-            !positionAligned && diffX < -tolerance -> "⬅ Move camera left" to false
-            !positionAligned && diffY > tolerance -> "Tilt camera down ⬇" to false
-            !positionAligned -> "Tilt camera up ⬆" to false
-            !smileReady -> "Framed! Now smile 😊" to false
-            else -> "Perfect! Hold still..." to true
-        }
+            val (hint, aligned) = when {
+                positionGood && !everyoneSmilingAndOpen -> "Framed! Smile & open eyes 😊" to false
+                positionGood && everyoneSmilingAndOpen -> "Perfect! Hold steady..." to true
+                diffX > tolerance -> "Move camera right ➔" to false
+                diffX < -tolerance -> "⬅ Move camera left" to false
+                diffY > tolerance -> "Tilt camera down ⬇" to false
+                else -> "Tilt camera up ⬆" to false
+            }
 
-        onUpdate(hint, fullyAligned, targetBox, filter, smileNote)
+            onUpdate(hint, aligned, targetBox, suggestedFilter)
+        }
     }
 
     controller.setImageAnalysisAnalyzer(executor, analyzer)
 }
 
-// --- CAPTURE + OPTIONAL PORTRAIT BOKEH + COLOR EFFECT + GALLERY SAVE ---
-private fun captureAndProcessPhoto(
+private fun captureShot(
     context: Context,
     controller: LifecycleCameraController,
     filterType: String,
     applyBokeh: Boolean,
-    mirrorHorizontal: Boolean,
-    onDone: (CapturedPhoto?) -> Unit
+    onCaptured: (CapturedShot) -> Unit
 ) {
     val executor = ContextCompat.getMainExecutor(context)
 
     controller.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
         override fun onCaptureSuccess(image: ImageProxy) {
             val rawBitmap = image.toBitmap()
-            val oriented = transformBitmap(
-                rawBitmap,
-                image.imageInfo.rotationDegrees.toFloat(),
-                mirrorHorizontal
-            )
+            val rotatedBitmap = rotateBitmap(rawBitmap, image.imageInfo.rotationDegrees.toFloat())
             image.close()
 
-            kotlinx.coroutines.CoroutineScope(Dispatchers.Default).launch {
-                val bokehApplied = if (applyBokeh) applyPortraitBokeh(oriented) else oriented
-                val finalBitmap = applyColorFilter(bokehApplied, filterType)
-                withContext(Dispatchers.Main) {
-                    val uri = saveBitmapToGallery(context, finalBitmap, filterType)
-                    onDone(
-                        CapturedPhoto(
-                            id = System.currentTimeMillis(),
-                            rawBitmap = oriented,
-                            editedBitmap = finalBitmap,
-                            filterName = filterType,
-                            bokehEnabled = applyBokeh,
-                            galleryUri = uri
-                        )
-                    )
+            if (applyBokeh) {
+                applyPortraitBokeh(rotatedBitmap) { bokehBmp ->
+                    val finalBmp = applyColorFilter(bokehBmp, filterType)
+                    saveBitmapToGallery(context, finalBmp, filterType)
+                    onCaptured(CapturedShot(System.currentTimeMillis(), bokehBmp, filterType, true))
                 }
+            } else {
+                val finalBmp = applyColorFilter(rotatedBitmap, filterType)
+                saveBitmapToGallery(context, finalBmp, filterType)
+                onCaptured(CapturedShot(System.currentTimeMillis(), rotatedBitmap, filterType, false))
             }
         }
 
         override fun onError(exception: ImageCaptureException) {
             Toast.makeText(context, "Capture failed: ${exception.message}", Toast.LENGTH_SHORT).show()
-            onDone(null)
         }
     })
 }
 
-// --- DSLR PORTRAIT BOKEH USING ML KIT SELFIE SEGMENTATION ---
-private suspend fun applyPortraitBokeh(source: Bitmap): Bitmap = withContext(Dispatchers.Default) {
-    try {
-        val options = SelfieSegmenterOptions.Builder()
-            .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
-            .build()
-        val segmenter = Segmentation.getClient(options)
-        val inputImage = InputImage.fromBitmap(source, 0)
-        val mask = Tasks.await(segmenter.process(inputImage))
+private fun applyPortraitBokeh(source: Bitmap, onResult: (Bitmap) -> Unit) {
+    val options = SelfieSegmenterOptions.Builder()
+        .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
+        .build()
+    val segmenter = Segmentation.getClient(options)
+    val inputImage = InputImage.fromBitmap(source, 0)
 
-        val maskWidth = mask.width
-        val maskHeight = mask.height
-        val buffer = mask.buffer
-        buffer.rewind()
+    segmenter.process(inputImage)
+        .addOnSuccessListener { mask ->
+            val maskWidth = mask.width
+            val maskHeight = mask.height
+            val buffer = mask.buffer
+            buffer.rewind()
 
-        val maskColors = IntArray(maskWidth * maskHeight)
-        for (i in 0 until maskWidth * maskHeight) {
-            val confidence = buffer.float
-            val alpha = (confidence * 255f).roundToInt().coerceIn(0, 255)
-            maskColors[i] = (alpha shl 24) or 0x00FFFFFF
+            // Create blurred background by downscaling and upscaling
+            val smallW = (source.width / 16).coerceAtLeast(1)
+            val smallH = (source.height / 16).coerceAtLeast(1)
+            val tiny = Bitmap.createScaledBitmap(source, smallW, smallH, true)
+            val blurredBg = Bitmap.createScaledBitmap(tiny, source.width, source.height, true)
+
+            val output = blurredBg.copy(Bitmap.Config.ARGB_8888, true)
+            val srcPixels = IntArray(source.width * source.height)
+            val outPixels = IntArray(output.width * output.height)
+            source.getPixels(srcPixels, 0, source.width, 0, 0, source.width, source.height)
+            output.getPixels(outPixels, 0, output.width, 0, 0, output.width, output.height)
+
+            val maskFloats = FloatArray(maskWidth * maskHeight)
+            for (i in maskFloats.indices) {
+                maskFloats[i] = buffer.float
+            }
+
+            for (y in 0 until source.height) {
+                val my = (y * maskHeight / source.height).coerceIn(0, maskHeight - 1)
+                for (x in 0 until source.width) {
+                    val mx = (x * maskWidth / source.width).coerceIn(0, maskWidth - 1)
+                    val confidence = maskFloats[my * maskWidth + mx]
+                    if (confidence > 0.6f) {
+                        val idx = y * source.width + x
+                        outPixels[idx] = srcPixels[idx]
+                    }
+                }
+            }
+            output.setPixels(outPixels, 0, output.width, 0, 0, output.width, output.height)
+            segmenter.close()
+            onResult(output)
         }
-
-        val maskBitmap = Bitmap.createBitmap(maskColors, maskWidth, maskHeight, Bitmap.Config.ARGB_8888)
-        val scaledMask = Bitmap.createScaledBitmap(maskBitmap, source.width, source.height, true)
-
-        // Create blurred background by downscaling and upscaling smoothly
-        val smallW = (source.width / 16).coerceAtLeast(1)
-        val smallH = (source.height / 16).coerceAtLeast(1)
-        val tiny = Bitmap.createScaledBitmap(source, smallW, smallH, true)
-        val blurredBg = Bitmap.createScaledBitmap(tiny, source.width, source.height, true)
-
-        // Extract sharp foreground person using mask
-        val fgLayer = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-        val fgCanvas = Canvas(fgLayer)
-        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        fgCanvas.drawBitmap(source, 0f, 0f, maskPaint)
-        maskPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-        fgCanvas.drawBitmap(scaledMask, 0f, 0f, maskPaint)
-
-        // Composite sharp person onto blurred background
-        val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-        val outCanvas = Canvas(output)
-        outCanvas.drawBitmap(blurredBg, 0f, 0f, null)
-        outCanvas.drawBitmap(fgLayer, 0f, 0f, null)
-        output
-    } catch (_: Exception) {
-        source
-    }
+        .addOnFailureListener {
+            segmenter.close()
+            onResult(source)
+        }
 }
 
 private fun applyColorFilter(source: Bitmap, filterType: String): Bitmap {
@@ -1115,26 +1010,26 @@ private fun applyColorFilter(source: Bitmap, filterType: String): Bitmap {
             )
         }
         "VINTAGE FILM" -> {
-            matrix.setSaturation(0.85f)
+            matrix.setSaturation(0.75f)
             matrix.postConcat(
                 ColorMatrix(
                     floatArrayOf(
                         1.10f, 0.08f, 0f, 0f, 14f,
                         0.04f, 1.02f, 0f, 0f, 8f,
-                        0f, 0f, 0.82f, 0f, 12f,
+                        0f, 0f, 0.82f, 0f, 4f,
                         0f, 0f, 0f, 1f, 0f
                     )
                 )
             )
         }
         "COOL CYBER" -> {
-            matrix.setSaturation(1.25f)
+            matrix.setSaturation(1.3f)
             matrix.postConcat(
                 ColorMatrix(
                     floatArrayOf(
-                        0.92f, 0f, 0.05f, 0f, 0f,
-                        0f, 1.04f, 0.05f, 0f, 4f,
-                        0.05f, 0.08f, 1.20f, 0f, 14f,
+                        0.92f, 0f, 0.08f, 0f, 0f,
+                        0f, 1.04f, 0.06f, 0f, 4f,
+                        0.05f, 0.05f, 1.22f, 0f, 14f,
                         0f, 0f, 0f, 1f, 0f
                     )
                 )
@@ -1148,15 +1043,14 @@ private fun applyColorFilter(source: Bitmap, filterType: String): Bitmap {
     return result
 }
 
-private fun transformBitmap(bitmap: Bitmap, degrees: Float, mirror: Boolean): Bitmap {
-    val matrix = Matrix()
-    if (degrees != 0f) matrix.postRotate(degrees)
-    if (mirror) matrix.postScale(-1f, 1f)
+private fun rotateBitmap(bitmap: Bitmap, degrees: Float): Bitmap {
+    if (degrees == 0f) return bitmap
+    val matrix = Matrix().apply { postRotate(degrees) }
     return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 
-private fun saveBitmapToGallery(context: Context, bitmap: Bitmap, filterName: String): Uri? {
-    val cleanFilter = filterName.replace(" ", "_").replace("&", "AND")
+private fun saveBitmapToGallery(context: Context, bitmap: Bitmap, filterName: String) {
+    val cleanFilter = filterName.replace(" ", "_")
     val filename = "AI_Cam_${cleanFilter}_${System.currentTimeMillis()}.jpg"
     val contentValues = ContentValues().apply {
         put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
@@ -1169,7 +1063,6 @@ private fun saveBitmapToGallery(context: Context, bitmap: Bitmap, filterName: St
         context.contentResolver.openOutputStream(it)?.use { stream ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, 95, stream)
         }
-        Toast.makeText(context, "Saved ($filterName)!", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Saved with $filterName filter!", Toast.LENGTH_SHORT).show()
     }
-    return uri
 }
